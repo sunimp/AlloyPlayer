@@ -18,6 +18,7 @@
         func makeUIView(context _: Context) -> AlloyPlayerUIKit.AlloyPlayerView {
             let playerView = AlloyPlayerUIKit.AlloyPlayerView(session: controller.session)
             playerView.backgroundColor = .black
+            playerView.fullscreenCoordinator = controller.fullscreenCoordinator
             playerView.controlOverlay = SwiftUIHostingControlOverlay(controller: controller, controls: controls)
             return playerView
         }

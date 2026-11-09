@@ -31,7 +31,7 @@
             #expect(coordinator.state == .fullscreen)
         }
 
-        @Test func fullscreenMovesSourceViewToWindowAndRestoresIt() async {
+        @Test func fullscreenMovesSourceViewToWindowAndRestoresIt() async throws {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             let parentView = UIView(frame: CGRect(x: 20, y: 30, width: 200, height: 120))
             let sourceView = UIView()
@@ -62,7 +62,8 @@
 
             #expect(coordinator.state == .inline)
             #expect(sourceView.superview === parentView)
-            #expect(constraints.allSatisfy(\.isActive))
+            let constraintsRestored = constraints.allSatisfy { $0.isActive }
+            #expect(constraintsRestored)
         }
 
         @Test func fullscreenMovesSourceViewBeforeRequestingLandscapeRotation() async {
@@ -83,7 +84,7 @@
             #expect(orientationCoordinator.didSourceReachFullscreenContainerBeforeRotation == true)
         }
 
-        @Test func fullscreenKeepsSourceFrameUntilRotationCompletes() async {
+        @Test func fullscreenFillsContainerBeforeRotation() async {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             let parentView = UIView(frame: CGRect(x: 20, y: 30, width: 200, height: 120))
             let sourceView = UIView(frame: parentView.bounds)
@@ -91,14 +92,37 @@
             parentView.addSubview(sourceView)
 
             let orientationCoordinator = CapturingOrientationCoordinator {
-                sourceView.frame == CGRect(x: 20, y: 30, width: 200, height: 120)
+                sourceView.frame == sourceView.superview?.bounds
             }
             let coordinator = FullscreenCoordinator(orientationCoordinator: orientationCoordinator)
             coordinator.setPresentationSourceProvider { sourceView }
 
             await coordinator.setFullscreen(true, animated: false)
 
-            #expect(orientationCoordinator.didSourceKeepWindowFrameBeforeRotation == true)
+            #expect(orientationCoordinator.didSourceFillContainerBeforeRotation == true)
+        }
+
+        @Test func fullscreenPresentsControllerAndRestoresSourceView() async {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            let rootController = UIViewController()
+            window.rootViewController = rootController
+            window.makeKeyAndVisible()
+            let sourceView = UIView(frame: CGRect(x: 20, y: 30, width: 200, height: 120))
+            rootController.view.addSubview(sourceView)
+
+            let coordinator = FullscreenCoordinator(configuration: FullscreenConfiguration(mode: .portrait))
+            coordinator.setPresentationSourceProvider { sourceView }
+            await coordinator.setFullscreen(true, animated: false)
+
+            #expect(coordinator.state == .fullscreen)
+            #expect(rootController.presentedViewController != nil)
+            #expect(sourceView.window === window)
+
+            await coordinator.setFullscreen(false, animated: false)
+
+            #expect(coordinator.state == .inline)
+            #expect(rootController.presentedViewController == nil)
+            #expect(sourceView.superview === rootController.view)
         }
 
         @Test func portraitFullscreenUsesWindowBoundsWithoutRotation() async throws {
@@ -148,7 +172,7 @@
     private final class CapturingOrientationCoordinator: InterfaceOrientationCoordinating {
         private let captureSourceContainerState: () -> Bool
         var didSourceReachFullscreenContainerBeforeRotation = false
-        var didSourceKeepWindowFrameBeforeRotation = false
+        var didSourceFillContainerBeforeRotation = false
 
         init(captureSourceContainerState: @escaping () -> Bool) {
             self.captureSourceContainerState = captureSourceContainerState
@@ -156,7 +180,7 @@
 
         func rotate(to _: FullscreenMode, in _: UIWindow?) async {
             didSourceReachFullscreenContainerBeforeRotation = captureSourceContainerState()
-            didSourceKeepWindowFrameBeforeRotation = captureSourceContainerState()
+            didSourceFillContainerBeforeRotation = captureSourceContainerState()
         }
 
         func rotate(to _: UIInterfaceOrientation, in _: UIWindow?) async {}

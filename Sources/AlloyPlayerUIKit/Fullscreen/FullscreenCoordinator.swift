@@ -75,6 +75,7 @@
         private var presentationSourceProvider: (() -> UIView?)?
         private var presentationContext: PresentationContext?
         private var fullscreenContainerView: FullscreenContainerView?
+        private var fullscreenViewController: FullscreenViewController?
         private var fullscreenConstraints: [NSLayoutConstraint] = []
         private var orientationObserver: NSObjectProtocol?
         private var isTransitioningFullscreen = false
@@ -126,10 +127,25 @@
                 hasObservedLandscapeDeviceOrientationInFullscreen = UIDevice.current.orientation.isLandscape
             }
 
-            let containerView = FullscreenContainerView(frame: window.bounds)
+            let startingInterfaceOrientation = originalInterfaceOrientation(for: window)
+            // 先将同一个播放视图装入全屏控制器，再呈现控制器，避免空黑页闪现。
+            let presenter = window.rootViewController?.topPresentedViewController
+            let containerView: FullscreenContainerView
+            if presenter != nil {
+                let controller = FullscreenViewController()
+                controller.modalPresentationStyle = .fullScreen
+                controller.modalTransitionStyle = .crossDissolve
+                controller.loadViewIfNeeded()
+                controller.view.frame = window.bounds
+                containerView = controller.fullscreenView
+                fullscreenViewController = controller
+            } else {
+                // 无根控制器的测试窗口仍使用原有窗口容器。
+                containerView = FullscreenContainerView(frame: window.bounds)
+                window.addSubview(containerView)
+            }
             UIView.performWithoutAnimation {
                 let originalFrame = sourceView.frame
-                let originalFrameInWindow = sourceView.convert(sourceView.bounds, to: window)
                 let originalIndex = originalSuperview.subviews.firstIndex(of: sourceView) ?? originalSuperview.subviews.count
                 let originalConstraints = activeConstraintsAffecting(sourceView, until: window)
                 let originalTranslatesAutoresizingMaskIntoConstraints = sourceView.translatesAutoresizingMaskIntoConstraints
@@ -137,11 +153,9 @@
 
                 containerView.backgroundColor = .black
                 containerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                window.addSubview(containerView)
-
                 sourceView.translatesAutoresizingMaskIntoConstraints = true
                 containerView.addSubview(sourceView)
-                sourceView.frame = containerView.convert(originalFrameInWindow, from: window)
+                sourceView.frame = containerView.bounds
                 containerView.layoutIfNeeded()
 
                 presentationContext = PresentationContext(
@@ -151,17 +165,20 @@
                     originalFrame: originalFrame,
                     originalConstraints: originalConstraints,
                     originalTranslatesAutoresizingMaskIntoConstraints: originalTranslatesAutoresizingMaskIntoConstraints,
-                    originalInterfaceOrientation: originalInterfaceOrientation(for: window)
+                    originalInterfaceOrientation: startingInterfaceOrientation
                 )
                 fullscreenContainerView = containerView
+            }
+            if let presenter, let fullscreenViewController {
+                await withCheckedContinuation { continuation in
+                    presenter.present(fullscreenViewController, animated: animated) {
+                        continuation.resume()
+                    }
+                }
             }
             startDeviceOrientationObservationIfNeeded()
             await orientationCoordinator.rotate(to: configuration.mode, in: window)
             updateFullscreenContainerFrame()
-            await animateTransition(animated: animated) {
-                sourceView.frame = containerView.bounds
-                sourceView.layoutIfNeeded()
-            }
             UIView.performWithoutAnimation {
                 installFullscreenConstraints(for: sourceView, in: containerView)
                 state = .fullscreen
@@ -202,7 +219,9 @@
                 NSLayoutConstraint.activate(context.originalConstraints)
                 sourceView.frame = context.originalFrame
                 originalSuperview.layoutIfNeeded()
-                containerView.removeFromSuperview()
+                if self.fullscreenViewController == nil {
+                    containerView.removeFromSuperview()
+                }
             }
 
             let finish = {
@@ -215,6 +234,14 @@
                 self.hasObservedLandscapeDeviceOrientationInFullscreen = false
             }
             finish()
+            if let fullscreenViewController {
+                await withCheckedContinuation { continuation in
+                    fullscreenViewController.dismiss(animated: false) {
+                        continuation.resume()
+                    }
+                }
+                self.fullscreenViewController = nil
+            }
         }
 
         private func animateTransition(animated: Bool, animations: @escaping () -> Void) async {
@@ -244,7 +271,9 @@
                         constraints.append(constraint)
                     }
                 }
-                if view === window { break }
+                if view === window {
+                    break
+                }
                 currentView = view.superview
             }
             return constraints
@@ -436,6 +465,25 @@
             default:
                 return nil
             }
+        }
+    }
+
+    private final class FullscreenViewController: UIViewController {
+        var fullscreenView: FullscreenContainerView {
+            view as! FullscreenContainerView
+        }
+
+        override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+            .allButUpsideDown
+        }
+
+        override var prefersStatusBarHidden: Bool {
+            true
+        }
+
+        override func loadView() {
+            view = FullscreenContainerView(frame: .zero)
+            view.backgroundColor = .black
         }
     }
 
